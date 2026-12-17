@@ -73,31 +73,17 @@ class CommentService:
             self.max_chars = DEFAULT_COMMENT_MAX_CHARS
 
     # ------------------------------------------------------------------ 输入
-    def build_input(
-        self,
-        title: str = "",
-        content: str = "",
-        link: str = "",
-        channel: str = "",
-    ) -> str:
-        """拼出送给模型的「这条推送」。
+    def build_input(self, content: str = "") -> str:
+        """拼出送给模型的输入：**只要正文**（标题 / 来源 / 链接都不送）。
 
-        ``content`` 应当传**未截断的全文**——推送正文被截断是显示需要，评论要看得见全文。
-        ``max_chars`` 为 0（默认）时不截断；只有用户显式设置了上限才会截。
+        ``content`` 应当传**未截断的正文全文**——推送正文被截断是显示需要，
+        评论要看得见全文。``max_chars`` 为 0（默认）时不截断；只有用户显式设置了
+        上限才会截。
         """
-        text = str(content or "")
+        text = str(content or "").strip()
         if self.max_chars and len(text) > self.max_chars:
             text = text[: self.max_chars] + "…"
-        parts: list[str] = []
-        if channel:
-            parts.append(f"【来源】{channel}")
-        if title:
-            parts.append(f"【标题】{title}")
-        if text:
-            parts.append(f"【正文】{text}")
-        if link:
-            parts.append(f"【链接】{link}")
-        return "\n".join(parts)
+        return text
 
     # ------------------------------------------------------------------ 生成
     async def comment(self, prompt_text: str, umo: Optional[str] = None) -> str:

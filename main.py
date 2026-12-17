@@ -74,7 +74,7 @@ except Exception:  # noqa: BLE001 - 低版本 AstrBot 仍然可以正常使用�
     WEB_API_AVAILABLE = False
 
 PLUGIN_NAME = "astrbot_plugin_rss_plus"
-PLUGIN_VERSION = "v1.6.9"
+PLUGIN_VERSION = "v1.6.10"
 
 # 微博 H5 视频接口：传视频 oid 就能拿到封面（不需要 cookie）。
 # 只在 RSSHub 没给出 <video poster> 时兜底用。
@@ -829,19 +829,14 @@ class RssPlugin(Star):
     async def _send_comment(self, user: str, item: RSSItem) -> None:
         """推送成功后**另发一条** AI 评论 / 吐槽（单独一条消息，不与推送内容合并）。
 
-        评的是**未截断的全文**（:attr:`RSSItem.full_description`），推送里按字数限制
-        截断正文不影响评论。关闭开关或模型不可用时什么都不发，绝不影响推送本身。
+        评的是**正文全文**（:attr:`RSSItem.full_description`，未截断），推送里按字数限制
+        截断正文不影响评论；标题 / 来源 / 链接不送给模型。关闭开关或模型不可用时什么
+        都不发，绝不影响推送本身。
         """
         if not self.commenter.enabled:
             return
-        title = item.full_title or item.title or ""
         content = item.full_description or item.description or ""
-        prompt_text = self.commenter.build_input(
-            title=title,
-            content=content,
-            link=item.link,
-            channel=item.chan_title,
-        )
+        prompt_text = self.commenter.build_input(content)
         if not prompt_text.strip():
             return
         text = await self.commenter.comment(prompt_text, umo=user)
