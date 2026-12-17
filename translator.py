@@ -183,38 +183,60 @@ class TranslatorService:
     # ------------------------------------------------------------------ Provider
     async def _generate(self, text: str, umo: Optional[str] = None) -> Optional[str]:
         system_prompt = _DEFAULT_SYSTEM_PROMPT.format(target_lang=self.target_lang)
+        return await self.generate(text, system_prompt=system_prompt, umo=umo, label="翻译")
+
+    async def generate(
+        self,
+        text: str,
+        system_prompt: str,
+        umo: Optional[str] = None,
+        temperature: Optional[float] = None,
+        label: str = "翻译",
+    ) -> Optional[str]:
+        """用同一套 Provider 解析链跑一次生成（翻译与推送评论共用）。
+
+        Args:
+            text: 用户侧输入。
+            system_prompt: 系统提示词（翻译的提示词是内置的，评论是用户配的）。
+            umo: 会话标识，用来找会话绑定的模型。
+            temperature: 采样温度，None 表示用翻译的配置。
+            label: 日志里的名字（「翻译」/「评论」）。
+        """
+        temp = self.temperature if temperature is None else temperature
         last_error: Optional[Exception] = None
 
         # 1) 配置中显式指定的 Provider
         provider_id = self.provider_id or await self._session_provider_id(umo)
         if provider_id:
             try:
-                resp = await self._llm_generate(provider_id, text, system_prompt)
+                resp = await self._llm_generate(provider_id, text, system_prompt, temp)
                 if resp:
                     return resp
             except Exception as exc:  # noqa: BLE001
                 last_error = exc
-                self.logger.warning("rss 翻译：Provider %s 调用失败: %s", provider_id, exc)
+                self.logger.warning("rss %s：Provider %s 调用失败: %s", label, provider_id, exc)
 
         # 2) 回退到 AstrBot 默认 Provider
         try:
             provider = await self._default_provider(umo)
             if provider is not None:
-                resp = await self._provider_text_chat(provider, text, system_prompt)
+                resp = await self._provider_text_chat(provider, text, system_prompt, temp)
                 if resp:
                     return resp
         except Exception as exc:  # noqa: BLE001
             last_error = exc
-            self.logger.warning("rss 翻译：默认模型调用失败: %s", exc)
+            self.logger.warning("rss %s：默认模型调用失败: %s", label, exc)
 
         if last_error:
-            self.logger.warning("rss 翻译：所有模型均不可用（%s）", last_error)
+            self.logger.warning("rss %s：所有模型均不可用（%s）", label, last_error)
         return None
 
-    async def _llm_generate(self, provider_id: str, text: str, system_prompt: str) -> Optional[str]:
+    async def _llm_generate(
+        self, provider_id: str, text: str, system_prompt: str, temperature: Optional[float] = None
+    ) -> Optional[str]:
         kwargs: dict[str, Any] = {}
-        if self.temperature is not None:
-            kwargs["temperature"] = self.temperature
+        if temperature is not None:
+            kwargs["temperature"] = temperature
         try:
             resp = await self.context.llm_generate(
                 chat_provider_id=provider_id,
@@ -231,10 +253,12 @@ class TranslatorService:
             )
         return getattr(resp, "completion_text", None)
 
-    async def _provider_text_chat(self, provider: Any, text: str, system_prompt: str) -> Optional[str]:
+    async def _provider_text_chat(
+        self, provider: Any, text: str, system_prompt: str, temperature: Optional[float] = None
+    ) -> Optional[str]:
         try:
             resp = await provider.text_chat(
-                prompt=text, system_prompt=system_prompt, temperature=self.temperature
+                prompt=text, system_prompt=system_prompt, temperature=temperature
             )
         except TypeError:
             resp = await provider.text_chat(prompt=text, system_prompt=system_prompt)

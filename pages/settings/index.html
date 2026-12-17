@@ -28,6 +28,7 @@
         <button class="tab active" data-tab="general">常规</button>
         <button class="tab" data-tab="style">推送样式</button>
         <button class="tab" data-tab="translate">翻译</button>
+        <button class="tab" data-tab="comment">评论</button>
         <button class="tab" data-tab="picture">图片</button>
         <button class="tab" data-tab="block">屏蔽词</button>
         <button class="tab" data-tab="subs">订阅管理</button>
@@ -313,6 +314,45 @@
               <span class="muted" id="testMeta"></span>
             </div>
             <pre class="result" id="testResult" hidden></pre>
+          </div>
+        </section>
+
+        <!-- ================================ 评论 ================================ -->
+        <section class="panel" data-panel="comment">
+          <div class="card">
+            <h2>推送后的 AI 评论 / 吐槽</h2>
+            <p class="hint">
+              开启后，每条推送**发送完成之后**会再单独发一条消息，让大模型对这条内容写一句简单的评论或吐槽
+              （单独一条，不会和推送内容合并）。复用 AstrBot 已配置的大模型，不需要额外 API Key。
+            </p>
+            <div class="switches">
+              <label class="switch">
+                <input type="checkbox" data-path="comment.enable" data-type="bool" />
+                <span>启用 AI 评论（独立开关）</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>评论提示词</h2>
+            <p class="hint">
+              这是模型的系统提示词，决定评论/吐槽的语气与长度。送给模型的输入是
+              「【来源】【标题】【正文】【链接】」，其中 <b>【正文】是未截断的全文</b>——推送按字数限制截断正文不影响评论。
+            </p>
+            <label class="field full">
+              <span>提示词（留空用内置默认）</span>
+              <textarea rows="8" data-path="comment.prompt" data-type="text"></textarea>
+              <small>想让它阴阳怪气、说相声、一本正经地胡说八道，改这里就行。</small>
+            </label>
+            <label class="field">
+              <span>送给模型的正文上限（0 = 全文）</span>
+              <input type="number" min="0" max="20000" data-path="comment.max_chars" data-type="int" />
+              <small>默认 0：完整正文都送给模型；嫌 token 贵时再填上限（如 2000）。</small>
+            </label>
+            <p class="hint">
+              模型复用「翻译」页签里指定的模型链：留空时按「当前会话模型 → AstrBot 默认模型」自动选择；
+              超时时间跟随「翻译超时」。模型不可用 / 超时 / 返回为空时只是不发评论，不影响正常推送。
+            </p>
           </div>
         </section>
 

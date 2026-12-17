@@ -64,6 +64,7 @@ from .message_style import MessageStyle
 from .pic_handler import RssImageHandler
 from .rss import RSSItem
 from .translator import TranslatorService
+from .commenter import CommentService
 
 try:  # AstrBot >= 4.24 的插件 Pages 后端 API
     from astrbot.api.web import error_response, json_response, request
@@ -73,7 +74,7 @@ except Exception:  # noqa: BLE001 - 低版本 AstrBot 仍然可以正常使用�
     WEB_API_AVAILABLE = False
 
 PLUGIN_NAME = "astrbot_plugin_rss_plus"
-PLUGIN_VERSION = "v1.6.8"
+PLUGIN_VERSION = "v1.6.9"
 
 # 微博 H5 视频接口：传视频 oid 就能拿到封面（不需要 cookie）。
 # 只在 RSSHub 没给出 <video poster> 时兜底用。
@@ -99,6 +100,7 @@ _TRANSLATE_KEYS = {
     "short_link_clean",
 }
 _PIC_KEYS = {"is_read_pic", "is_adjust_pic", "max_pic_item"}
+_COMMENT_KEYS = {"enable", "prompt", "max_chars"}
 _TOP_KEYS = {
     "show_title",
     "show_video_info",
@@ -129,6 +131,7 @@ class RssPlugin(Star):
         self.config = config
         self.data_handler = DataHandler()
         self.translator = TranslatorService(context, config.get("translate", {}))
+        self.commenter = CommentService(context, self.translator, config.get("comment", {}))
         self.message_style = MessageStyle(config.get("message_style", {}))
         self.pic_handler = RssImageHandler()
         self.scheduler = AsyncIOScheduler()
@@ -181,6 +184,8 @@ class RssPlugin(Star):
 
         translate_cfg = cfg.get("translate", {}) or {}
         self.translator.update_config(translate_cfg)
+        # 推送后的 AI 评论/吐槽：独立开关 + 独立提示词，复用同一套模型解析链
+        self.commenter.update_config(cfg.get("comment", {}) or {})
         self.short_link_clean = bool(translate_cfg.get("short_link_clean", True))
 
         # 屏蔽词：全局一份，命中（原文或译文）即不推送
@@ -421,6 +426,10 @@ class RssPlugin(Star):
                         video_covers = [sharp or pic_covers[0]]
                 description = self.data_handler.clean_plain_text(description)
 
+                # 推送会按 description_max_length 截断正文，但 AI 评论要评**全文**，
+                # 所以在截断之前把完整正文留一份在条目上（屏蔽词也在这份全文上查）。
+                full_description = description
+
                 # 屏蔽词在「截断之前」的完整文本上查，免得关键词落在被切掉的尾巴里
                 block_word, block_where = self._block_scan(
                     (full_title, "标题"), (description, "正文")
@@ -464,6 +473,8 @@ class RssPlugin(Star):
                             video_total=video_total,
                             block_word=block_word,
                             block_where=block_where,
+                            full_title=full_title,
+                            full_description=full_description,
                         )
                     )
                     cnt += 1
@@ -815,6 +826,36 @@ class RssPlugin(Star):
         except Exception:  # noqa: BLE001
             return translated
 
+    async def _send_comment(self, user: str, item: RSSItem) -> None:
+        """推送成功后**另发一条** AI 评论 / 吐槽（单独一条消息，不与推送内容合并）。
+
+        评的是**未截断的全文**（:attr:`RSSItem.full_description`），推送里按字数限制
+        截断正文不影响评论。关闭开关或模型不可用时什么都不发，绝不影响推送本身。
+        """
+        if not self.commenter.enabled:
+            return
+        title = item.full_title or item.title or ""
+        content = item.full_description or item.description or ""
+        prompt_text = self.commenter.build_input(
+            title=title,
+            content=content,
+            link=item.link,
+            channel=item.chan_title,
+        )
+        if not prompt_text.strip():
+            return
+        text = await self.commenter.comment(prompt_text, umo=user)
+        if not text:
+            logger.info("RSS: 本条不发 AI 评论（生成失败/为空）：%s", item.link)
+            return
+        try:
+            await self.context.send_message(
+                user, MessageChain(chain=[Comp.Plain(text)], use_t2i_=self.t2i)
+            )
+            logger.info("RSS: 已单独发送 AI 评论：%s", item.link)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("RSS: AI 评论发送失败（%s）：%s", exc, item.link)
+
     async def _send_items(self, user: str, rss_items: List[RSSItem]) -> None:
         """按平台规则推送条目；命中屏蔽词的条目直接跳过（不推送、只在日志里交代）。"""
         if not rss_items:
@@ -823,6 +864,7 @@ class RssPlugin(Star):
         platform_name = parts[0] if len(parts) == 3 else ""
 
         skipped: list[RSSItem] = []
+        pushed: list[RSSItem] = []
 
         if platform_name == "aiocqhttp" and self.is_compose:
             nodes = []
@@ -832,6 +874,7 @@ class RssPlugin(Star):
                     skipped.append(item)
                     continue
                 nodes.append(Comp.Node(uin=0, name="Astrbot", content=comps))
+                pushed.append(item)
             if nodes:
                 await self.context.send_message(
                     user, MessageChain(chain=nodes, use_t2i_=self.t2i)
@@ -845,6 +888,14 @@ class RssPlugin(Star):
                 await self.context.send_message(
                     user, MessageChain(chain=comps, use_t2i_=self.t2i)
                 )
+                pushed.append(item)
+                # 推送发完再单独发一条 AI 评论（开关关着时 _send_comment 直接返回）
+                await self._send_comment(user, item)
+
+        # 合并转发模式下所有内容是一条消息，评论统一放在它后面，每条内容一条
+        if platform_name == "aiocqhttp" and self.is_compose:
+            for item in pushed:
+                await self._send_comment(user, item)
 
         if skipped:
             logger.info(
@@ -1462,6 +1513,11 @@ class RssPlugin(Star):
                 "is_adjust_pic": self.is_adjust_pic,
                 "max_pic_item": self.max_pic_item,
             },
+            "comment": {
+                "enable": self.commenter.enabled,
+                "prompt": self.commenter.prompt,
+                "max_chars": self.commenter.max_chars,
+            },
             "block_words": {
                 "enable": getattr(self, "block_enable", True),
                 "words": list(getattr(self, "block_words", [])),
@@ -1596,6 +1652,21 @@ class RssPlugin(Star):
                     tr[key] = self._as_float(value, tr[key], 0.0, 2.0)
             result["translate"] = tr
 
+        comment_payload = payload.get("comment")
+        if isinstance(comment_payload, dict):
+            comment = dict(current.get("comment") or {})
+            for key in _COMMENT_KEYS:
+                if key not in comment_payload:
+                    continue
+                value = comment_payload[key]
+                if key == "enable":
+                    comment[key] = self._as_bool(value, comment.get(key, False))
+                elif key == "prompt":
+                    comment[key] = str(value or "").strip()[:4000]
+                elif key == "max_chars":
+                    comment[key] = self._as_int(value, comment.get(key, 0), 0, 20000)
+            result["comment"] = comment
+
         # 推送样式：直接交给 MessageStyle 收敛（它同时也是运行期用的那份实现）
         style_payload = payload.get("message_style")
         if isinstance(style_payload, dict):
@@ -1682,6 +1753,9 @@ class RssPlugin(Star):
                     "target_lang": self.translator.target_lang,
                     "sources": list(self.translator.sources),
                     "cache_entries": len(self.translator._cache),  # noqa: SLF001
+                },
+                "commenter": {
+                    "enabled": self.commenter.enabled,
                 },
                 "provider": await self.translator.describe_provider(),
             }

@@ -291,6 +291,7 @@ function renderStatus() {
     ['RSSHub 端点', st.endpoint_count],
     ['数据文件', `<span class="muted">${escapeHtml(st.data_file)}</span>`],
     ['翻译开关', tr.enabled ? '开启' : '关闭'],
+    ['AI 评论开关', (st.commenter && st.commenter.enabled) ? '开启' : '关闭'],
     ['目标语言', escapeHtml(tr.target_lang)],
     ['翻译域名过滤', tr.sources && tr.sources.length ? escapeHtml(tr.sources.join(', ')) : '全部翻译'],
     ['翻译缓存条数', tr.cache_entries],
